@@ -1,0 +1,26 @@
+{
+	"luci-app-meowpush": {
+		"description": "Grant access to the MeoW push service configuration",
+		"read": {
+			"file": {
+				"/usr/bin/docker": [ "exec" ],
+				"/usr/bin/meowpush-push": [ "exec" ],
+				"/etc/init.d/meowpush": [ "exec" ],
+				"/usr/libexec/meowpush-run": [ "exec" ]
+			},
+			"ubus": {
+				"service": [ "list" ]
+			},
+			"uci": [ "meowpush" ]
+		},
+		"write": {
+			"file": {
+				"/usr/bin/docker": [ "exec" ],
+				"/usr/bin/meowpush-push": [ "exec" ],
+				"/etc/init.d/meowpush": [ "exec" ],
+				"/usr/libexec/meowpush-run": [ "exec" ]
+			},
+			"uci": [ "meowpush" ]
+		}
+	}
+}
