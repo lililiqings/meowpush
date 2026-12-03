@@ -299,7 +299,19 @@ iStore 是人工收录制，需要两份 PR：
 
 `app-meta-meowpush/Makefile` 里已经把 `META_DEPENDS`、`META_LUCI_ENTRY`、`META_AUTOCONF` 按 iStore 规范写好，`logo.png` 为 256×256 图标，`config.sh` 负责安装时写默认值并启动服务。
 
-PR 描述里要勾选：文件已上传、目标分支是 `pending`、元数据仓库 PR 链接、是否开源（是）、代码仓库地址（本仓库）。
+
+### 提交前自检（照 iStore 仓库的现行规范逐条对过）
+
+| 检查项 | 本仓库现状 |
+| --- | --- |
+| 目录名 `app-meta-<pkg>` 放在 `applications/` 下 | `app-meta-meowpush/` ✓ |
+| `logo.png` ≤256×256 且 ≤50KB | 256×256、7.7KB（8 位调色板压缩）✓ |
+| 依赖 Docker 时用 `+docker-deps` 而不是 `+docker` | `META_DEPENDS:=+luci-app-meowpush +docker-deps` ✓ |
+| 架构无关的包不写 `META_ARCH`（写了会限制可装设备） | ipk 为 `Architecture: all`，但依赖 docker，保留 `META_ARCH:=x86_64 aarch64` |
+| `META_AUTOCONF` + `META_UCI` 与 `config.sh` 一致 | `enable` + `meowpush` ✓ |
+| ipk 放 `istore-repo` 的 `bin/packages/all/nas_luci/`（或 `store/`） | `luci-app-meowpush_1.0.0-1_all.ipk` |
+
+PR 描述里要勾选：文件已上传、元数据分支基于 `main`、包分支基于 `pending`、是否开源（是）、代码仓库地址（本仓库 https://github.com/lililiqings/MeoWPush ）。
 
 ## 常见问题
 
