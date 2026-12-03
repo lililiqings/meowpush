@@ -1,0 +1,7 @@
+# 构建期 / 运行期垃圾
+server/**/bin/
+server/**/obj/
+luci-app-meowpush/root/usr/share/meowpush/build/publish/
+dist/
+*.user
+.DS_Store
