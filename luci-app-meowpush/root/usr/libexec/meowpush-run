@@ -1,0 +1,123 @@
+#!/bin/sh
+# ============================================================
+#  MeoW 推送服务 容器启动器（由 /etc/init.d/meowpush 通过 procd 调用）
+#  作用：读 /etc/config/meowpush → 把密钥落成 600 的文件 → 重建容器
+#  说明：密钥走文件挂载，不进 docker run 命令行，docker inspect/ps 里看不到
+# ============================================================
+
+. /lib/functions.sh
+
+config_load meowpush
+
+config_get_bool enabled main enabled 1
+[ "$enabled" = "1" ] || { logger -t meowpush "未启用，不启动容器"; exit 0; }
+
+config_get port          main port          8091
+config_get web_user      main web_user      ''
+config_get web_password  main web_password  ''
+config_get api_key       main api_key       ''
+config_get push_keys     main push_keys     ''
+config_get level         main level         'active'
+config_get ttl           main ttl           '86400'
+config_get group         main group         ''
+config_get endpoint      main endpoint      'https://send.meowpush.com/'
+config_get image         main image         'meowpush:1.0.0'
+config_get datadir       main datadir       '/etc/meowpush/configs'
+config_get tick          main tick          '10'
+config_get probe_hosts   main probe_hosts   ''
+config_get probe_urls    main probe_urls    ''
+config_get wan_ip_url    main wan_ip_url    ''
+config_get wan_ip_min    main wan_ip_min    '10'
+config_get probe_timeout main probe_timeout '1500'
+config_get retry_minutes main retry_minutes '5'
+config_get retry_max     main retry_max     '3'
+
+# 数字类兜底
+case "$wan_ip_min" in ''|*[!0-9]*) wan_ip_min=10 ;; esac
+case "$probe_timeout" in ''|*[!0-9]*) probe_timeout=1500 ;; esac
+case "$retry_minutes" in ''|*[!0-9]*) retry_minutes=5 ;; esac
+case "$retry_max" in ''|*[!0-9]*) retry_max=3 ;; esac
+
+# 采集周期兜底：1–300 秒，非数字按 10
+case "$tick" in
+	''|*[!0-9]*) tick=10 ;;
+esac
+[ "$tick" -lt 1 ] && tick=1
+[ "$tick" -gt 300 ] && tick=300
+
+# 端口兜底校验，避免把非法值塞进 docker -p
+case "$port" in
+	''|*[!0-9]*) port=8091 ;;
+esac
+
+[ -n "$datadir" ] || datadir='/etc/meowpush/configs'
+mkdir -p "$datadir" 2>/dev/null
+chmod 700 /etc/meowpush "$datadir" 2>/dev/null
+
+# 密钥表落盘（每行「别名=key」）；容器只读文件，不读环境变量
+umask 077
+printf '%s\n' "$push_keys" > "$datadir/keys.txt"
+chmod 600 "$datadir/keys.txt" 2>/dev/null
+
+# 构建上下文（ipk 里自带，纯运行时镜像 + 已编译好的 dll，不用 SDK）
+BUILD_CTX=/usr/share/meowpush/build
+
+# 镜像获取顺序：本地已有 → 直接从仓库拉取 → 用 ipk 自带的上下文就地构建
+if ! /usr/bin/docker image inspect "$image" >/dev/null 2>&1; then
+	logger -t meowpush "镜像 $image 不存在，尝试从镜像仓库拉取"
+	/usr/bin/docker pull "$image" >/dev/null 2>&1
+fi
+
+if ! /usr/bin/docker image inspect "$image" >/dev/null 2>&1 && [ -f "$BUILD_CTX/Dockerfile" ]; then
+	logger -t meowpush "拉取失败，用 $BUILD_CTX 就地构建（只需拉 aspnet 运行时，约 110MB）"
+	/usr/bin/docker build -t "$image" "$BUILD_CTX" >/dev/null 2>&1
+fi
+
+if ! /usr/bin/docker image inspect "$image" >/dev/null 2>&1; then
+	logger -t meowpush "镜像 $image 不可用（拉取/构建均失败），放弃启动"
+	exit 1
+fi
+
+# 清掉历史容器，保证配置生效
+/usr/bin/docker rm -f meowpush >/dev/null 2>&1
+
+logger -t meowpush "启动容器：端口 $port，镜像 $image，网页账号 ${web_user:-未设置}"
+
+# 规则文件与状态放 /data，重建容器不丢；首次由服务端写入默认模板
+mkdir -p "$datadir" 2>/dev/null
+
+# --network host：ARP 表按网络命名空间隔离，bridge 模式下容器只看得到 docker0，
+#   规则里的「新设备接入 / 离线」就永远不触发；host 模式下直接读宿主 ARP 表
+# / 只读挂载到 /hostfs：读磁盘用量和 /proc（温度、负载）；/tmp 提供 dnsmasq 租约里的主机名
+# docker.sock：判断容器在跑没跑（只读用途，但 socket 本身等同 root 权限，别把这个容器开放到公网）
+exec /usr/bin/docker run --rm --name meowpush \
+	--network host \
+	-v "$datadir":/data \
+	-v /:/hostfs:ro \
+	-v /sys:/hostsys:ro \
+	-v /tmp:/hosttmp:ro \
+	-v /var/run/docker.sock:/var/run/docker.sock \
+	-e TZ=Asia/Shanghai \
+	-e ASPNETCORE_URLS="http://0.0.0.0:$port" \
+	-e MeowPush__Endpoint="$endpoint" \
+	-e MeowPush__KeysFile=/data/keys.txt \
+	-e MeowPush__ApiKey="$api_key" \
+	-e MeowPush__DefaultLevel="$level" \
+	-e MeowPush__DefaultTtl="$ttl" \
+	-e MeowPush__DefaultGroup="$group" \
+	-e MeowPush__WebUser="$web_user" \
+	-e MeowPush__WebPassword="$web_password" \
+	-e MeowPush__HostRoot=/hostfs \
+	-e MeowPush__DhcpLeases=/hosttmp/dhcp.leases \
+	-e MeowPush__DockerSocket=/var/run/docker.sock \
+	-e MeowPush__RulesFile=/data/rules.conf \
+	-e MeowPush__RuleStateFile=/data/rules.state.json \
+	-e MeowPush__TickSeconds="$tick" \
+	-e MeowPush__ProbeHosts="$probe_hosts" \
+	-e MeowPush__ProbeUrls="$probe_urls" \
+	-e MeowPush__WanIpUrl="$wan_ip_url" \
+	-e MeowPush__WanIpMinutes="$wan_ip_min" \
+	-e MeowPush__ProbeTimeoutMs="$probe_timeout" \
+	-e MeowPush__RetryMinutes="$retry_minutes" \
+	-e MeowPush__RetryMax="$retry_max" \
+	"$image"
