@@ -1,0 +1,65 @@
+#!/bin/sh /etc/rc.common
+# ============================================================
+#  MeoW 推送服务（meowpush）开机自启与服务托管
+#  容器本体由 /usr/libexec/meowpush-run 按 /etc/config/meowpush 重建
+#
+#  生效机制：procd 实例的 command 末尾带一个「配置指纹」参数，
+#  LuCI 点“保存并应用” → reload_config 发出 config.change → procd 执行 reload →
+#  配置指纹变化 → procd 重启实例 → meowpush-run 用新端口/口令/密钥重建容器
+#
+#  安全说明：指纹是配置的 md5 摘要，不是明文，ps 里看不到密钥和口令
+# ============================================================
+START=99
+STOP=20
+USE_PROCD=1
+
+ensure_api_key() {
+	local key seed
+	key=$(uci -q get meowpush.main.api_key)
+	[ -n "$key" ] && return 0
+	seed="$(cat /proc/sys/kernel/random/uuid 2>/dev/null)$(date +%s%N 2>/dev/null)"
+	key=$(echo "$seed" | md5sum | cut -c1-16)
+	uci -q set meowpush.main.api_key="$key"
+	uci -q commit meowpush
+	logger -t meowpush "已自动生成调用口令 api_key"
+}
+
+start_service() {
+	ensure_api_key
+	config_load meowpush
+	config_get_bool enabled main enabled 1
+	[ "$enabled" = "1" ] || return 0
+
+	local port web_user web_password api_key push_keys level ttl group endpoint image datadir sig
+	config_get port          main port          8091
+	config_get web_user      main web_user      ''
+	config_get web_password  main web_password  ''
+	config_get api_key       main api_key       ''
+	config_get push_keys     main push_keys     ''
+	config_get level         main level         'active'
+	config_get ttl           main ttl           '86400'
+	config_get group         main group         ''
+	config_get endpoint      main endpoint      'https://send.meowpush.com/'
+	config_get image         main image         'meowpush:1.0.0'
+	config_get datadir       main datadir       '/etc/meowpush/configs'
+
+	sig=$(printf '%s|%s|%s|%s|%s|%s|%s|%s' "$port" "$web_user" "$web_password" \
+		"$api_key" "$push_keys" "$level" "$ttl" "$group" | md5sum | cut -c1-12)
+
+	procd_open_instance
+	procd_set_param command /usr/libexec/meowpush-run "$sig"
+	# 容器异常退出时 5 秒后拉起；1 小时内连续 5 次失败则不再重试（避免死循环刷日志）
+	procd_set_param respawn 3600 5 5
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_set_param term_timeout 20
+	procd_close_instance
+}
+
+stop_service() {
+	/usr/bin/docker rm -f meowpush >/dev/null 2>&1
+}
+
+service_triggers() {
+	procd_add_reload_trigger "meowpush"
+}
