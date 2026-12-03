@@ -1,0 +1,20 @@
+{
+	"admin/services/meowpush": {
+		"title": "MeoW 推送服务",
+		"order": 59,
+		"action": {
+			"type": "firstchild"
+		},
+		"depends": {
+			"acl": [ "luci-app-meowpush" ]
+		}
+	},
+	"admin/services/meowpush/config": {
+		"title": "配置",
+		"order": 10,
+		"action": {
+			"type": "view",
+			"path": "meowpush/main"
+		}
+	}
+}
